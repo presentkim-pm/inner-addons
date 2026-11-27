@@ -29,93 +29,187 @@ namespace kim\present\inneraddons;
 
 use Ahc\Json\Comment as CommentedJsonDecoder;
 use pocketmine\plugin\PluginBase;
+use pocketmine\resourcepacks\ResourcePack;
 use pocketmine\resourcepacks\ResourcePackException;
+use pocketmine\resourcepacks\ResourcePackManager;
 use pocketmine\resourcepacks\ZippedResourcePack;
 use pocketmine\Server;
-use pocketmine\utils\AssumptionFailedError;
-use Symfony\Component\Filesystem\Path;
+use Ramsey\Uuid\Uuid;
 
-use function file_exists;
+use function dirname;
+use function explode;
 use function file_get_contents;
 use function is_array;
 use function is_dir;
 use function is_file;
-use function json_decode;
+use function is_string;
+use function is_writable;
 use function json_encode;
+use function ksort;
+use function rtrim;
 use function str_ends_with;
+use function str_replace;
 use function str_starts_with;
-use function time;
+use function unlink;
+
+use const JSON_PRESERVE_ZERO_FRACTION;
+use const JSON_UNESCAPED_SLASHES;
+use const JSON_UNESCAPED_UNICODE;
 
 final class InnerAddons{
-	public static function register(PluginBase $plugin, string $resourcePath = "addons") : void{
-		$addonDir = $plugin->getResourcePath($resourcePath);
-		if(!file_exists($addonDir) || !is_dir($addonDir)){
-			throw new AssumptionFailedError(
-				"Error on {$plugin->getName()}/$resourcePath addon loading: not found '$resourcePath' directory"
-			);
-		}
-		$manifestPath = Path::join($addonDir, "manifest.json");
-		if(!file_exists($manifestPath) || !is_file($manifestPath)){
-			throw new AssumptionFailedError(
-				"Error on {$plugin->getName()}/$resourcePath addon loading: not found 'manifest.json'"
-			);
-		}
 
-		$manifest = json_decode(file_get_contents($manifestPath), true);
-		if(!is_array($manifest) || !isset($manifest["header"]["uuid"])){
-			throw new AssumptionFailedError(
-				"Error on {$plugin->getName()}/$resourcePath addon loading: failed parsing 'manifest.json'"
-			);
-		}
+    private function __construct(){}
 
-		$uuid = $manifest["header"]["uuid"];
-		$resourePackManager = Server::getInstance()->getResourcePackManager();
-		if($resourePackManager->getPackById($uuid) !== null){
-			$plugin->getLogger()->warning("Resource pack with UUID $uuid is already registered");
-			return;
-		}
+    /**
+     * Zip the addon folder of the plugin resources into the server's resource_packs folder
+     * (as `_inner.<uuid>.zip`) and add it to the end of the resource stack.
+     *
+     * The addon folder must contain the `manifest.json` of the pack at its root.
+     * Hidden files and folders (names starting with ".") are left out.
+     *
+     * @param string                   $resourcePath Folder of the plugin resources that holds the addon
+     * @param ResourcePackManager|null $manager      The manager to register to, null (default) for the server's one
+     *
+     * @return ResourcePack the registered pack, or the pack that was registered under the same UUID already
+     * @throws ResourcePackException if the addon could not be built
+     */
+    public static function register(
+        PluginBase $plugin,
+        string $resourcePath = "addons",
+        ?ResourcePackManager $manager = null
+    ) : ResourcePack{
+        $context = "Error on {$plugin->getName()}/$resourcePath addon loading";
+        $addonDir = rtrim($plugin->getResourcePath($resourcePath), "/\\");
+        if(!is_dir($addonDir)){
+            throw new ResourcePackException("$context: not found '$resourcePath' directory");
+        }
+        $manifestPath = $addonDir . "/manifest.json";
+        if(!is_file($manifestPath)){
+            throw new ResourcePackException("$context: not found 'manifest.json'");
+        }
 
-		$resourcePackDir = $resourePackManager->getPath();
-		$resourcePacks = $resourePackManager->getResourceStack();
-		$output = Path::join($resourcePackDir, "_inner.$uuid.zip");
+        $manifestContents = file_get_contents($manifestPath);
+        if($manifestContents === false){
+            throw new ResourcePackException("$context: failed reading 'manifest.json'");
+        }
+        try{
+            $manifest = (new CommentedJsonDecoder())->decode($manifestContents, true);
+        }catch(\RuntimeException){
+            $manifest = null;
+        }
+        $uuid = is_array($manifest) && is_array($manifest["header"] ?? null) ? ($manifest["header"]["uuid"] ?? null) : null;
+        if(!is_string($uuid) || !Uuid::isValid($uuid)){
+            throw new ResourcePackException("$context: failed parsing 'manifest.json'");
+        }
 
-		$archive = new \ZipArchive();
-		$archive->open($output, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $manager ??= Server::getInstance()->getResourcePackManager();
+        $registered = $manager->getPackById($uuid);
+        if($registered !== null){
+            $plugin->getLogger()->warning("Resource pack with UUID $uuid is already registered");
+            return $registered;
+        }
 
-		/** @var \SplFileInfo $fileInfo */
-		foreach(new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($addonDir)) as $fileInfo){
-			if(!$fileInfo->isFile()){
-				continue;
-			}
+        //The UUID is validated above, so it is safe to use in a file name
+        $output = $manager->getPath() . "_inner.$uuid.zip";
+        try{
+            self::archiveDirectory($addonDir, $output);
+            $pack = new ZippedResourcePack($output);
+            $manager->setResourceStack([...$manager->getResourceStack(), $pack]);
+        }catch(\Throwable $e){
+            if(is_file($output)){
+                unlink($output);
+            }
+            throw $e;
+        }
 
-			$realPath = $fileInfo->getPathname();
-			$innerPath = Path::makeRelative($realPath, $addonDir);
-			if(str_starts_with($innerPath, ".")){
-				continue;
-			}
+        $plugin->getLogger()->info(
+            "Registered {$pack->getPackName()}_v{$pack->getPackVersion()} addon registered to server: $uuid"
+        );
+        return $pack;
+    }
 
-			$contents = file_get_contents($realPath);
-			if($contents === false){
-				throw new ResourcePackException("Failed to open $realPath file");
-			}
+    /**
+     * Archive the files of $sourceDir into the zip file $outputPath.
+     *
+     * Entries are sorted and carry the modification time of their source file, so the same directory always
+     * produces the same archive. (The client re-downloads a pack when its hash changes)
+     *
+     * @throws ResourcePackException
+     */
+    private static function archiveDirectory(string $sourceDir, string $outputPath) : void{
+        $outputDir = dirname($outputPath);
+        if(!is_dir($outputDir) || !is_writable($outputDir)){
+            throw new ResourcePackException("Output directory $outputDir does not exist or is not writable");
+        }
 
-			if(str_ends_with($innerPath, ".json")){
-				try{
-					$contents = json_encode((new CommentedJsonDecoder())->decode($contents));
-				}catch(\RuntimeException){
-				}
-			}
-			$archive->addFromString($innerPath, $contents);
-			$archive->setCompressionName($innerPath, \ZipArchive::CM_DEFLATE64);
-			$archive->setMtimeName($innerPath, time());
-		}
-		$archive->close();
+        /** @var array<string, \SplFileInfo> $files */
+        $files = [];
+        try{
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($sourceDir, \FilesystemIterator::SKIP_DOTS)
+            );
+            /** @var \SplFileInfo $fileInfo */
+            foreach($iterator as $fileInfo){
+                if(!$fileInfo->isFile()){
+                    continue;
+                }
+                $innerPath = str_replace("\\", "/", $iterator->getSubPathname());
+                foreach(explode("/", $innerPath) as $segment){
+                    if(str_starts_with($segment, ".")){
+                        continue 2;
+                    }
+                }
+                $files[$innerPath] = $fileInfo;
+            }
+        }catch(\UnexpectedValueException $e){
+            throw new ResourcePackException("Failed to read $sourceDir: " . $e->getMessage(), 0, $e);
+        }
+        ksort($files);
 
-		$pack = new ZippedResourcePack($output);
-		$resourcePacks[] = $pack;
-		$plugin->getLogger()->info(
-			"Registered {$pack->getPackName()}_v{$pack->getPackVersion()} addon registered to server: $uuid"
-		);
-		$resourePackManager->setResourceStack($resourcePacks);
-	}
+        $archive = new \ZipArchive();
+        $openResult = $archive->open($outputPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        if($openResult !== true){
+            throw new ResourcePackException("Encountered ZipArchive error code $openResult while trying to create $outputPath");
+        }
+
+        foreach($files as $innerPath => $fileInfo){
+            $realPath = $fileInfo->getPathname();
+            $contents = file_get_contents($realPath);
+            if($contents === false){
+                $archive->unchangeAll();
+                $archive->close();
+                throw new ResourcePackException("Failed to open $realPath file");
+            }
+
+            if(str_ends_with($innerPath, ".json")){
+                $contents = self::minifyJson($contents);
+            }
+            if(
+                !$archive->addFromString($innerPath, $contents) ||
+                !$archive->setCompressionName($innerPath, \ZipArchive::CM_DEFLATE) ||
+                !$archive->setMtimeName($innerPath, $fileInfo->getMTime())
+            ){
+                $archive->unchangeAll();
+                $archive->close();
+                throw new ResourcePackException("Failed to add $innerPath to the archive");
+            }
+        }
+        //ZipArchive::close() also raises a PHP warning on failure, which the server would turn into an exception
+        if(!@$archive->close()){
+            throw new ResourcePackException("Failed to write the archive $outputPath");
+        }
+    }
+
+    /** Strips comments and whitespace from JSON (Minecraft allows comments in them). Invalid JSON is returned as it is. */
+    private static function minifyJson(string $contents) : string{
+        try{
+            $encoded = json_encode(
+                (new CommentedJsonDecoder())->decode($contents),
+                JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION
+            );
+        }catch(\RuntimeException){
+            return $contents;
+        }
+        return $encoded === false ? $contents : $encoded;
+    }
 }
