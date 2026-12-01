@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.1.0 (2026-12-01)
+
+### ✨ Features
+- The zip in `resource_packs/` is no longer rebuilt on every server start. The addon files are hashed and the existing
+  `_inner.<uuid>.zip` is kept when nothing was added, removed or changed.
+
+### ♻️ Changes
+- Building the zip is delegated to [presentkim/resourcepack-register](https://github.com/presentkim-pm/resourcepack-register)
+  `^2.1`, which had a copy of the same code. `InnerAddons::register()` and the file name are unchanged.
+- Files other than `.json` are no longer read into memory all at once while the zip is built.
+- The zip comment now holds the hash of the addon files, so the pack hash differs from 3.0.0 once: clients download it
+  again after the update.
+
 ## 3.0.0 (2026-11-27)
 
 The Poggit virion version for the original [pmmp/PocketMine-MP](https://github.com/pmmp/PocketMine-MP) 5.x is kept on the

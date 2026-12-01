@@ -37,6 +37,7 @@ A plugin that needs a custom texture, sound or model normally asks the server ow
 - **One line** : zip, load and register in `onEnable()`
 - **Plain folders** : keep the pack unpacked in `resources/`, `.json` files may contain comments
 - **Stable hash** : the archive is reproducible, so clients do not re-download an unchanged pack after every restart
+- **No rebuild on restart** : the zip is kept while the addon folder is unchanged
 - **Safe** : a broken manifest throws `ResourcePackException` instead of writing files, and a pack that is already
   registered is left alone
 - **Tested** : on PHP 8.4 / 8.5 against the real `ResourcePackManager` and `ZippedResourcePack`
@@ -83,8 +84,9 @@ final class Main extends PluginBase{
 ```
 
 Register in `onLoad()` / `onEnable()`, before players join: the pack is sent to players that join afterwards.
-The zip is written to `resource_packs/_inner.<uuid>.zip` (overwritten on every start) and appended to the end of the
-resource stack. If a pack with the same UUID is already registered, a warning is logged and that pack is returned.
+The zip is written to `resource_packs/_inner.<uuid>.zip` and appended to the end of the resource stack. On the next
+start the addon files are hashed and compared with the hash stored in that zip, so it is only rebuilt when a file was
+added, removed or changed. If a pack with the same UUID is already registered, a warning is logged and that pack is returned.
 
 -----
 
@@ -98,9 +100,9 @@ resource stack. If a pack with the same UUID is already registered, a warning is
 - Throws `pocketmine\resourcepacks\ResourcePackException` when the folder or its `manifest.json` is missing or has no
   valid `header.uuid`, or the archive cannot be written.
 
-Need more control (temporary file instead of `resource_packs/`, unregistering, any directory)? Use
-[presentkim/resourcepack-register](https://packagist.org/packages/presentkim/resourcepack-register), which does the
-same job with more options.
+inner-addons is a thin wrapper around
+[presentkim/resourcepack-register](https://packagist.org/packages/presentkim/resourcepack-register), which builds the
+zip. Need more control (temporary file instead of `resource_packs/`, unregistering, any directory)? Use it directly.
 
 -----
 
