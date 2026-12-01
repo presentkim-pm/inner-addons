@@ -28,33 +28,21 @@ declare(strict_types=1);
 namespace kim\present\inneraddons;
 
 use Ahc\Json\Comment as CommentedJsonDecoder;
+use kim\present\register\resourcepack\ResourcePackRegister;
 use pocketmine\plugin\PluginBase;
 use pocketmine\resourcepacks\ResourcePack;
 use pocketmine\resourcepacks\ResourcePackException;
 use pocketmine\resourcepacks\ResourcePackManager;
-use pocketmine\resourcepacks\ZippedResourcePack;
 use pocketmine\Server;
 use Ramsey\Uuid\Uuid;
 
-use function dirname;
-use function explode;
 use function file_get_contents;
 use function is_array;
 use function is_dir;
 use function is_file;
 use function is_string;
-use function is_writable;
-use function json_encode;
-use function ksort;
 use function rtrim;
-use function str_ends_with;
-use function str_replace;
-use function str_starts_with;
 use function unlink;
-
-use const JSON_PRESERVE_ZERO_FRACTION;
-use const JSON_UNESCAPED_SLASHES;
-use const JSON_UNESCAPED_UNICODE;
 
 final class InnerAddons{
 
@@ -63,6 +51,8 @@ final class InnerAddons{
     /**
      * Zip the addon folder of the plugin resources into the server's resource_packs folder
      * (as `_inner.<uuid>.zip`) and add it to the end of the resource stack.
+     * The zip is built with presentkim/resourcepack-register and kept while the addon folder is unchanged,
+     * so it is not rebuilt on every start.
      *
      * The addon folder must contain the `manifest.json` of the pack at its root.
      * Hidden files and folders (names starting with ".") are left out.
@@ -112,9 +102,9 @@ final class InnerAddons{
         //The UUID is validated above, so it is safe to use in a file name
         $output = $manager->getPath() . "_inner.$uuid.zip";
         try{
-            self::archiveDirectory($addonDir, $output);
-            $pack = new ZippedResourcePack($output);
-            $manager->setResourceStack([...$manager->getResourceStack(), $pack]);
+            //Reuses the zip of the last start when the addon folder is unchanged
+            $pack = ResourcePackRegister::loadZippedPack($addonDir, $output);
+            ResourcePackRegister::registerPack($pack, $manager);
         }catch(\Throwable $e){
             if(is_file($output)){
                 unlink($output);
@@ -126,90 +116,5 @@ final class InnerAddons{
             "Registered {$pack->getPackName()}_v{$pack->getPackVersion()} addon registered to server: $uuid"
         );
         return $pack;
-    }
-
-    /**
-     * Archive the files of $sourceDir into the zip file $outputPath.
-     *
-     * Entries are sorted and carry the modification time of their source file, so the same directory always
-     * produces the same archive. (The client re-downloads a pack when its hash changes)
-     *
-     * @throws ResourcePackException
-     */
-    private static function archiveDirectory(string $sourceDir, string $outputPath) : void{
-        $outputDir = dirname($outputPath);
-        if(!is_dir($outputDir) || !is_writable($outputDir)){
-            throw new ResourcePackException("Output directory $outputDir does not exist or is not writable");
-        }
-
-        /** @var array<string, \SplFileInfo> $files */
-        $files = [];
-        try{
-            $iterator = new \RecursiveIteratorIterator(
-                new \RecursiveDirectoryIterator($sourceDir, \FilesystemIterator::SKIP_DOTS)
-            );
-            /** @var \SplFileInfo $fileInfo */
-            foreach($iterator as $fileInfo){
-                if(!$fileInfo->isFile()){
-                    continue;
-                }
-                $innerPath = str_replace("\\", "/", $iterator->getSubPathname());
-                foreach(explode("/", $innerPath) as $segment){
-                    if(str_starts_with($segment, ".")){
-                        continue 2;
-                    }
-                }
-                $files[$innerPath] = $fileInfo;
-            }
-        }catch(\UnexpectedValueException $e){
-            throw new ResourcePackException("Failed to read $sourceDir: " . $e->getMessage(), 0, $e);
-        }
-        ksort($files);
-
-        $archive = new \ZipArchive();
-        $openResult = $archive->open($outputPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
-        if($openResult !== true){
-            throw new ResourcePackException("Encountered ZipArchive error code $openResult while trying to create $outputPath");
-        }
-
-        foreach($files as $innerPath => $fileInfo){
-            $realPath = $fileInfo->getPathname();
-            $contents = file_get_contents($realPath);
-            if($contents === false){
-                $archive->unchangeAll();
-                $archive->close();
-                throw new ResourcePackException("Failed to open $realPath file");
-            }
-
-            if(str_ends_with($innerPath, ".json")){
-                $contents = self::minifyJson($contents);
-            }
-            if(
-                !$archive->addFromString($innerPath, $contents) ||
-                !$archive->setCompressionName($innerPath, \ZipArchive::CM_DEFLATE) ||
-                !$archive->setMtimeName($innerPath, $fileInfo->getMTime())
-            ){
-                $archive->unchangeAll();
-                $archive->close();
-                throw new ResourcePackException("Failed to add $innerPath to the archive");
-            }
-        }
-        //ZipArchive::close() also raises a PHP warning on failure, which the server would turn into an exception
-        if(!@$archive->close()){
-            throw new ResourcePackException("Failed to write the archive $outputPath");
-        }
-    }
-
-    /** Strips comments and whitespace from JSON (Minecraft allows comments in them). Invalid JSON is returned as it is. */
-    private static function minifyJson(string $contents) : string{
-        try{
-            $encoded = json_encode(
-                (new CommentedJsonDecoder())->decode($contents),
-                JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION
-            );
-        }catch(\RuntimeException){
-            return $contents;
-        }
-        return $encoded === false ? $contents : $encoded;
     }
 }

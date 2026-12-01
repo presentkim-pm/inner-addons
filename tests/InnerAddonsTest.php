@@ -14,8 +14,10 @@ use pocketmine\resourcepacks\ResourcePackManager;
 use pocketmine\resourcepacks\ZippedResourcePack;
 
 use function bin2hex;
+use function clearstatcache;
 use function dirname;
 use function file_put_contents;
+use function filemtime;
 use function filesize;
 use function glob;
 use function hash_file;
@@ -289,5 +291,24 @@ final class InnerAddonsTest extends TestCase{
         self::removeTree($this->workDir . "/packs");
         $this->expectException(ResourcePackException::class);
         InnerAddons::register($this->createPlugin(["manifest.json" => self::manifest()]), "addons", $manager);
+    }
+
+    public function testUnchangedAddonReusesTheZipOnRestart() : void{
+        $plugin = $this->createPlugin(self::sampleFiles());
+        $first = InnerAddons::register($plugin, "addons", $this->createManager());
+        touch($first->getPath(), 1_000_000_000);
+        clearstatcache();
+
+        //a server restart: a new manager, same addon folder
+        $second = InnerAddons::register($plugin, "addons", $this->createManager());
+        self::assertSame($first->getPath(), $second->getPath());
+        self::assertSame(1_000_000_000, filemtime($second->getPath()), "the zip must be reused");
+
+        //a changed addon is built again
+        file_put_contents($this->workDir . "/resources/addons/textures/items/apple.png", "NEWPNG");
+        clearstatcache();
+        $third = InnerAddons::register($plugin, "addons", $this->createManager());
+        self::assertNotSame(1_000_000_000, filemtime($third->getPath()));
+        self::assertSame("NEWPNG", self::zipRead($third->getPath(), "textures/items/apple.png"));
     }
 }
