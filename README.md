@@ -1,141 +1,57 @@
-<!-- PROJECT BADGES -->
-<div align="center">
-
-[![Packagist][packagist-badge]][packagist-url]
-[![CI][ci-badge]][ci-url]
-[![Stars][stars-badge]][stars-url]
-[![License][license-badge]][license-url]
-
-</div>
-
-
-<!-- PROJECT LOGO -->
-<br />
 <div align="center">
   <h3>inner-addons</h3>
   <p align="center">
-    Ship a resource pack inside your plugin and register it with one line.
-
-[Packagist][packagist-url] · [Changelog](CHANGELOG.md) · [Report a bug][issues-url] · [Request a feature][issues-url]
-
+    <b>This library has moved to <a href="https://github.com/presentkim-pm/resourcepack-register">presentkim/resourcepack-register</a>.</b>
   </p>
 </div>
 
-```php
-protected function onEnable() : void{
-    InnerAddons::register($this); // zips resources/addons/ and adds it to the server's resource stack
-}
-```
-
 -----
 
-## 🌟 Why inner-addons?
+## 📦 Moved to resourcepack-register
 
-A plugin that needs a custom texture, sound or model normally asks the server owner to copy a pack into
-`resource_packs/` and edit `resource_packs.yml`. With inner-addons the pack is a folder inside the plugin.
-
-- **One line** : zip, load and register in `onEnable()`
-- **Plain folders** : keep the pack unpacked in `resources/`, `.json` files may contain comments
-- **Stable hash** : the archive is reproducible, so clients do not re-download an unchanged pack after every restart
-- **Safe** : a broken manifest throws `ResourcePackException` instead of writing files, and a pack that is already
-  registered is left alone
-- **Tested** : on PHP 8.4 / 8.5 against the real `ResourcePackManager` and `ZippedResourcePack`
-
------
-
-## 📦 Installation
+inner-addons was a one-method subset of [resourcepack-register](https://github.com/presentkim-pm/resourcepack-register),
+which does the same job and more: a zip kept in `resource_packs/` is reused while the pack folder is unchanged,
+packs can be built in memory without leaving a file, unregistered, or built from any directory.
+This repository is archived and `presentkim/inner-addons` gets no more updates. 3.0.0 keeps working as it is.
 
 ```sh
-composer require presentkim/inner-addons
+composer remove presentkim/inner-addons
+composer require presentkim/resourcepack-register
 ```
 
-| Requirement | Version                                                           |
-|-------------|-------------------------------------------------------------------|
-| Server      | [axolotl-pm/PocketMine-MP][axolotl-url] (fork of PocketMine-MP 5) |
-| PHP         | **8.4** or newer (with `ext-zip`)                                 |
+## 🔁 Replacements
 
-> The Poggit virion for the original PocketMine-MP 5.44 and older is kept on the
-> [`legacy/pmmp-5.44`][legacy-url] branch (no longer maintained).
+| inner-addons 3.0.0                                         | resourcepack-register 2.1+                                                       |
+|------------------------------------------------------------|----------------------------------------------------------------------------------|
+| `use kim\present\inneraddons\InnerAddons;`                 | `use kim\present\register\resourcepack\ResourcePackRegister;`                    |
+| `InnerAddons::register($this)`                             | `ResourcePackRegister::registerFromResource($this, "addons", false)`             |
+| `InnerAddons::register($this, "other_pack")`               | `ResourcePackRegister::registerFromResource($this, "other_pack", false)`         |
+| `InnerAddons::register($this, "addons", $manager)`         | `ResourcePackRegister::registerFromResource($this, "addons", false, $manager)`   |
+| Returns `ResourcePack`                                     | Returns `ResourcePack` as well                                                   |
 
------
+`false` writes the zip to `resource_packs/` as inner-addons did, so it is not rebuilt on every start. Leave it out
+(`true`, the default) to build the pack in memory without writing a file.
 
-## 🚀 Quick start
+### Differences to check
 
-Put the pack in your plugin's `resources/addons/` folder, with the `manifest.json` at its root:
+- **File name**: the zip is `resource_packs/_resourcepack-register.<PluginName>.addons.zip` instead of
+  `resource_packs/_inner.<uuid>.zip`. Delete the old `_inner.<uuid>.zip` from servers that used inner-addons.
+- **Already registered UUID**: inner-addons logged a warning and returned the registered pack.
+  resourcepack-register throws `InvalidArgumentException`; catch it if the pack may be registered twice:
 
-```
-resources/
-└─ addons/
-   ├─ manifest.json
-   └─ textures/...
-```
+  ```php
+  try{
+      ResourcePackRegister::registerFromResource($this, "addons", false);
+  }catch(\InvalidArgumentException $e){
+      $this->getLogger()->warning($e->getMessage());
+  }
+  ```
 
-```php
-use kim\present\inneraddons\InnerAddons;
-
-final class Main extends PluginBase{
-
-    protected function onEnable() : void{
-        InnerAddons::register($this);              // resources/addons
-        InnerAddons::register($this, "other_pack"); // resources/other_pack
-    }
-}
-```
-
-Register in `onLoad()` / `onEnable()`, before players join: the pack is sent to players that join afterwards.
-The zip is written to `resource_packs/_inner.<uuid>.zip` (overwritten on every start) and appended to the end of the
-resource stack. If a pack with the same UUID is already registered, a warning is logged and that pack is returned.
-
------
-
-## 📖 API reference
-
-| Method                                                                                                          | Description                                                              |
-|-----------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------|
-| `InnerAddons::register(PluginBase $plugin, string $resourcePath = "addons", ?ResourcePackManager $manager = null) : ResourcePack` | Zip the plugin resource folder and register it as a resource pack |
-
-- Hidden files and folders (names starting with `.`) are left out, `.json` files are minified.
-- Throws `pocketmine\resourcepacks\ResourcePackException` when the folder or its `manifest.json` is missing or has no
-  valid `header.uuid`, or the archive cannot be written.
-
-Need more control (temporary file instead of `resource_packs/`, unregistering, any directory)? Use
-[presentkim/resourcepack-register](https://packagist.org/packages/presentkim/resourcepack-register), which does the
-same job with more options.
-
------
-
-## 🧪 Development
-
-```sh
-composer install --ignore-platform-req='ext-*'
-composer test
-```
+- **Errors**: a missing folder, a missing or broken `manifest.json` and a zip that cannot be written throw
+  `pocketmine\resourcepacks\ResourcePackException` in both.
 
 -----
 
 ## 📄 License
 
-Distributed under the **MIT** License. See [LICENSE][license-url] for more information.
-
-
-[packagist-badge]: https://img.shields.io/packagist/v/presentkim/inner-addons.svg?style=for-the-badge
-
-[packagist-url]: https://packagist.org/packages/presentkim/inner-addons
-
-[ci-badge]: https://img.shields.io/github/actions/workflow/status/presentkim-pm/inner-addons/ci.yml?branch=main&style=for-the-badge
-
-[ci-url]: https://github.com/presentkim-pm/inner-addons/actions/workflows/ci.yml
-
-[stars-badge]: https://img.shields.io/github/stars/presentkim-pm/inner-addons.svg?style=for-the-badge
-
-[license-badge]: https://img.shields.io/github/license/presentkim-pm/inner-addons.svg?style=for-the-badge
-
-[stars-url]: https://github.com/presentkim-pm/inner-addons/stargazers
-
-[issues-url]: https://github.com/presentkim-pm/inner-addons/issues
-
-[license-url]: https://github.com/presentkim-pm/inner-addons/blob/main/LICENSE
-
-[legacy-url]: https://github.com/presentkim-pm/inner-addons/tree/legacy/pmmp-5.44
-
-[axolotl-url]: https://github.com/axolotl-pm/PocketMine-MP
+Distributed under the **MIT** License. See [LICENSE](LICENSE) for more information.
